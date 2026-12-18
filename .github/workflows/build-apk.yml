@@ -23,6 +23,125 @@ jobs:
       - name: Install game dependencies
         run: npm ci
 
+      - name: Optimize for phones and translate to Russian
+        run: |
+          set -e
+          python3 - <<'__PATCH_EOF__'
+          import re, sys
+          from pathlib import Path
+
+          def sub(path, pairs):
+              p = Path(path)
+              s = p.read_text(encoding='utf-8')
+              for old, new in pairs:
+                  n = s.count(old)
+                  if n == 0:
+                      sys.exit(f'PATCH FAILED: not found in {path}: {old[:70]!r}')
+                  s = s.replace(old, new)
+              p.write_text(s, encoding='utf-8')
+
+          COARSE = "matchMedia('(pointer: coarse)').matches"
+
+          # ---------- ОПТИМИЗАЦИЯ ДЛЯ ТЕЛЕФОНОВ ----------
+          sub('src/main.ts', [
+            ("new T.WebGLRenderer({ canvas, antialias: true })",
+             f"new T.WebGLRenderer({{ canvas, antialias: !{COARSE}, powerPreference: 'high-performance' }})"),
+            ("1280 * 720 : 1920 * 1080", "1024 * 576 : 1920 * 1080"),
+          ])
+          sub('src/ink.ts', [("    samples: 4,", f"    samples: {COARSE} ? 0 : 4,")])
+          sub('src/garage.ts', [
+            ("sun.shadow.mapSize.set(4096, 3072)",
+             f"if ({COARSE}) sun.shadow.mapSize.set(2048, 1536); else sun.shadow.mapSize.set(4096, 3072)"),
+          ])
+
+          # ---------- ПЕРЕВОД ----------
+          sub('src/main.ts', [
+            ("'Swipe to turn the item · Tap Inspect to finish'", "'Проведите пальцем, чтобы повернуть предмет · «Осмотр» — закончить'"),
+            ("'Aim at a clear wall and tap Portal to visit the lab'", "'Прицельтесь в свободную стену и нажмите «Портал», чтобы попасть в лабораторию'"),
+            ("'Left click a clear wall to visit the lab  ·  Right click to link  ·  R to clear'", "'ЛКМ по свободной стене — в лабораторию  ·  ПКМ — связать  ·  R — убрать'"),
+            ("'Face a nearby lab control'", "'Встаньте лицом к пульту рядом'"),
+            ("'Look at a nearby object to interact'", "'Посмотрите на предмет рядом'"),
+            ("'Move closer to the workbench'", "'Подойдите ближе к верстаку'"),
+            ("'Aim at a clear wall'", "'Цельтесь в свободную стену'"),
+            ("'Aim elsewhere and tap Portal to finish the link'", "'Прицельтесь в другое место и нажмите «Портал», чтобы завершить связь'"),
+            ("'Left click another spot to complete the link'", "'ЛКМ по другому месту — завершить связь'"),
+            ("'Retuning portal…'", "'Перенастройка портала…'"),
+            ("'Mouse capture failed. Click again or open in a desktop browser.'", "'Не удалось захватить мышь. Нажмите ещё раз.'"),
+            ("'PAUSED'", "'ПАУЗА'"),
+            ("'Resume'", "'Продолжить'"),
+            ("'Use · '", "'Действие · '"),
+          ])
+          sub('src/start.ts', [("'Could not load the game. Check your connection and WebGL 2 support, then reload.'",
+                                "'Не удалось загрузить игру. Проверьте поддержку WebGL 2 и перезапустите.'")])
+          sub('src/touch.ts', [("'Portal' : item === 'xp20' ? 'Hold' : 'Press'", "'Портал' : item === 'xp20' ? 'Держать' : 'Жать'")])
+          sub('src/portals.ts', [
+            ("'Step clear of the closing portal'", "'Отойдите от закрывающегося портала'"),
+            ("'Choose a different spot for the second portal'", "'Выберите другое место для второго портала'"),
+            ("'Portal timed out. Try again.'", "'Время портала вышло. Попробуйте снова.'"),
+            ("'Step back and try again.'", "'Отойдите назад и попробуйте снова.'"),
+            ("'Could not open portal. Try again.'", "'Не удалось открыть портал. Попробуйте снова.'"),
+            ("'No safe exit. Try again.'", "'Нет безопасного выхода. Попробуйте снова.'"),
+          ])
+          sub('src/audio.ts', [
+            ("value + '%' : 'Off'", "value + '%' : 'Выкл'"),
+            ("'Sound ' + this.readout.value : 'Sound muted'", "'Звук ' + this.readout.value : 'Звук выключен'"),
+          ])
+          sub('src/art.ts', [("['Daylight', 'Neutral', 'Portal green']", "['Дневной свет', 'Нейтральный', 'Портальный зелёный']")])
+          sub('src/house-actions.ts', [
+            ("'E   Turn TV off'", "'E   Выключить ТВ'"),
+            ("'E   Turn TV on'", "'E   Включить ТВ'"),
+            ("'E   Turn ' + sw.name + ' lights ' + (sw.on ? 'off' : 'on')",
+             "'E   ' + (sw.on ? 'Выключить' : 'Включить') + ' свет: ' + (({ kitchen: 'кухня', 'living room': 'гостиная' } as Record<string, string>)[sw.name] ?? sw.name)"),
+            ("'Stand clear of the '", "'Не загораживайте: '"),
+            ("(open ? 'Close ' : 'Open ')", "(open ? 'Закрыть ' : 'Открыть ')"),
+            ("'front door'", "'входную дверь'"), ("'patio door'", "'дверь на патио'"), ("'balcony door'", "'балконную дверь'"),
+            ("'bedroom door'", "'дверь спальни'"), ("'man cave door'", "'дверь в берлогу'"), ("'refrigerator'", "'холодильник'"),
+            ("'cupboard'", "'шкаф'"), ("() => 'drawer'", "() => 'ящик'"), ("() => 'shed doors'", "() => 'двери сарая'"),
+          ])
+          lab = {
+           'Project memory':'Показать воспоминание','End projection':'Закончить проекцию','Next memory':'Следующее воспоминание',
+           'Recall specimen':'Вернуть образец','Send specimen':'Отправить образец','Stop scan':'Остановить скан',
+           'Scan incubator':'Сканировать инкубатор','Stop centrifuge':'Остановить центрифугу','Start centrifuge':'Запустить центрифугу',
+           'Turn off grow lamp':'Выключить лампу роста','Turn on grow lamp':'Включить лампу роста',
+           'Retract sampling probe':'Убрать зонд','Lower sampling probe':'Опустить зонд',
+           'Turn off guide lights':'Выключить путевые огни','Light route to main lab':'Подсветить путь в главную лабораторию',
+           'Hide projection':'Скрыть проекцию','Project network':'Показать сеть',
+           'Stow Phoenix tanks':'Убрать резервуары «Феникс»','Raise Phoenix tanks':'Поднять резервуары «Феникс»'}
+          sub('src/lab-actions.ts', [(f"'E  ·  {k}'", f"'E  ·  {v}'") for k, v in lab.items()])
+
+          sub('index.html', [
+            ('<html lang="en">', '<html lang="ru">'),
+            ('EARTH <span>/</span> SMITH RESIDENCE', 'ЗЕМЛЯ <span>/</span> ДОМ СМИТОВ'),
+            ('<span>Sound</span>', '<span>Звук</span>'),
+            ('Drag the stick to move. Push it to the edge to sprint. Swipe to look around.',
+             'Тяните стик, чтобы идти. До края — бег. Проведите пальцем, чтобы осмотреться.'),
+            ('<span>Enter garage</span>', '<span>Войти в гараж</span>'),
+            ('Source on GitHub', 'Исходный код на GitHub'),
+            ('<kbd>D</kbd> Move', '<kbd>D</kbd> Ходьба'),
+            ('<kbd>Mouse</kbd> Look', '<kbd>Мышь</kbd> Обзор'),
+            ('<kbd>Shift</kbd> Sprint', '<kbd>Shift</kbd> Бег'),
+            ('<kbd>Space</kbd> Jump', '<kbd>Пробел</kbd> Прыжок'),
+            ('<kbd>Wheel</kbd> Switch item', '<kbd>Колесо</kbd> Сменить предмет'),
+            ('<kbd>LMB</kbd> Portal / box button', '<kbd>ЛКМ</kbd> Портал / кнопка коробки'),
+            ('<kbd>RMB</kbd> Local link', '<kbd>ПКМ</kbd> Связать порталы'),
+            ('<kbd>R</kbd> Clear portals', '<kbd>R</kbd> Убрать порталы'),
+            ('<kbd>F + scroll</kbd> Inspect', '<kbd>F + колесо</kbd> Осмотр'),
+            ('<kbd>Esc</kbd> Pause', '<kbd>Esc</kbd> Пауза'),
+            ('data-action="clear">Clear<', 'data-action="clear">Сброс<'),
+            ('aria-pressed="false">Inspect<', 'aria-pressed="false">Осмотр<'),
+            ('</svg>Item', '</svg>Предмет'),
+            ('data-action="link">Link<', 'data-action="link">Связь<'),
+            ('data-action="primary">Portal<', 'data-action="primary">Портал<'),
+            ('data-action="use">Use<', 'data-action="use">Нажать<'),
+            ('</svg>Jump', '</svg>Прыжок'),
+            ('        Loading\n', '        Загрузка\n'),
+            ('<h2>Rotate your device</h2>', '<h2>Поверните устройство</h2>'),
+            ('Turn your screen sideways to play<br/>The Garage in landscape mode.',
+             'Переверните экран горизонтально,<br/>чтобы играть в The Garage.'),
+          ])
+          print('patch ok')
+          __PATCH_EOF__
+
       - name: Build the game for offline use
         run: npx vite build --base=./
 
@@ -294,91 +413,4 @@ jobs:
                   }
 
                   onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-                      override fun handleOnBackPressed() {
-                          if (webView.canGoBack()) webView.goBack() else finish()
-                      }
-                  })
-
-                  if (savedInstanceState != null) {
-                      webView.restoreState(savedInstanceState)
-                  } else {
-                      webView.loadUrl(if (hasLocalBuild) localUrl else remoteUrl)
-                  }
-              }
-
-              private fun showOfflinePage() {
-                  val html = "<html><body style=\"margin:0;background:#000;color:#9f9;font-family:sans-serif;" +
-                      "display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh\">" +
-                      "<h2>Нет подключения</h2><p>Не удалось загрузить игру.</p>" +
-                      "<button style=\"font-size:20px;padding:12px 28px\" onclick=\"location.href='" + remoteUrl +
-                      "'\">Повторить</button></body></html>"
-                  webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
-              }
-
-              private fun hideSystemBars() {
-                  WindowInsetsControllerCompat(window, window.decorView).apply {
-                      hide(WindowInsetsCompat.Type.systemBars())
-                      systemBarsBehavior =
-                          WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                  }
-              }
-
-              override fun onWindowFocusChanged(hasFocus: Boolean) {
-                  super.onWindowFocusChanged(hasFocus)
-                  if (hasFocus) hideSystemBars()
-              }
-
-              override fun onSaveInstanceState(outState: Bundle) {
-                  super.onSaveInstanceState(outState)
-                  webView.saveState(outState)
-              }
-
-              override fun onPause() {
-                  webView.onPause()
-                  super.onPause()
-              }
-
-              override fun onResume() {
-                  super.onResume()
-                  webView.onResume()
-                  hideSystemBars()
-              }
-
-              override fun onDestroy() {
-                  webView.destroy()
-                  super.onDestroy()
-              }
-          }
-          __GARAGE_EOF__
-
-      - name: Copy the game into the app
-        run: |
-          mkdir -p android/app/src/main/assets/www
-          cp -r dist/. android/app/src/main/assets/www/
-          ls android/app/src/main/assets/www | head
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.9
-
-      - name: Build APK
-        working-directory: android
-        run: gradle assembleDebug --no-daemon
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: the-garage-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Publish APK as a release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "apk-${{ github.run_number }}" android/app/build/outputs/apk/debug/app-debug.apk \
-            --title "The Garage APK #${{ github.run_number }}" \
-            --notes "Install app-debug.apk on your Android phone."
+                      override fun h
