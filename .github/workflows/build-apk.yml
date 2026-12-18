@@ -414,3 +414,8 @@ jobs:
 
                   onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
                       override fun h
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Garage-APK
+          path: '**/*.apk'
