@@ -1,0 +1,384 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/build-apk.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install game dependencies
+        run: npm ci
+
+      - name: Build the game for offline use
+        run: npx vite build --base=./
+
+      - name: Create Android project
+        run: |
+          set -e
+          mkdir -p android
+          true
+          cat > android/settings.gradle.kts <<'__GARAGE_EOF__'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "TheGarage"
+          include(":app")
+          __GARAGE_EOF__
+          true
+          cat > android/build.gradle.kts <<'__GARAGE_EOF__'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          __GARAGE_EOF__
+          true
+          cat > android/gradle.properties <<'__GARAGE_EOF__'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          __GARAGE_EOF__
+          mkdir -p "android/app"
+          cat > android/app/build.gradle.kts <<'__GARAGE_EOF__'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.thegarage.app"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.thegarage.app"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+          }
+          __GARAGE_EOF__
+          mkdir -p "android/app/src/main"
+          cat > android/app/src/main/AndroidManifest.xml <<'__GARAGE_EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+
+              <application
+                  android:allowBackup="true"
+                  android:label="@string/app_name"
+                  android:theme="@style/Theme.TheGarage"
+                  android:usesCleartextTraffic="false">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|density"
+                      android:screenOrientation="sensorLandscape">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          __GARAGE_EOF__
+          mkdir -p "android/app/src/main/res/values"
+          cat > android/app/src/main/res/values/strings.xml <<'__GARAGE_EOF__'
+          <resources>
+              <string name="app_name">The Garage</string>
+          </resources>
+          __GARAGE_EOF__
+          mkdir -p "android/app/src/main/res/values"
+          cat > android/app/src/main/res/values/themes.xml <<'__GARAGE_EOF__'
+          <resources>
+              <style name="Theme.TheGarage" parent="Theme.AppCompat.DayNight.NoActionBar">
+                  <item name="android:windowBackground">@android:color/black</item>
+                  <item name="android:statusBarColor">@android:color/black</item>
+                  <item name="android:navigationBarColor">@android:color/black</item>
+              </style>
+          </resources>
+          __GARAGE_EOF__
+          mkdir -p "android/app/src/main/java/com/thegarage/app"
+          cat > android/app/src/main/java/com/thegarage/app/MainActivity.kt <<'__GARAGE_EOF__'
+          package com.thegarage.app
+
+          import android.annotation.SuppressLint
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.graphics.Color
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.view.ViewGroup
+          import android.view.WindowManager
+          import android.webkit.WebResourceError
+          import android.webkit.WebResourceRequest
+          import android.webkit.WebResourceResponse
+          import android.webkit.WebSettings
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import androidx.activity.OnBackPressedCallback
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.view.WindowCompat
+          import androidx.core.view.WindowInsetsCompat
+          import androidx.core.view.WindowInsetsControllerCompat
+          import java.io.ByteArrayInputStream
+
+          /**
+           * Полноэкранный WebView для игры.
+           * Если в assets/www/index.html есть сборка игры, она запускается офлайн.
+           * Иначе открывается онлайн-версия.
+           */
+          class MainActivity : AppCompatActivity() {
+
+              private lateinit var webView: WebView
+
+              private val remoteUrl = "https://rick-and-morty-game-ten.vercel.app/"
+              private val remoteHost = "rick-and-morty-game-ten.vercel.app"
+              private val localHost = "appassets.androidplatform.net"
+              private val localUrl = "https://appassets.androidplatform.net/index.html"
+
+              private val hasLocalBuild: Boolean
+                  get() = try {
+                      assets.open("www/index.html").close()
+                      true
+                  } catch (e: Exception) {
+                      false
+                  }
+
+              private fun mimeOf(path: String): String {
+                  return when (path.substringAfterLast('.', "").lowercase()) {
+                      "html" -> "text/html"
+                      "js", "mjs" -> "text/javascript"
+                      "css" -> "text/css"
+                      "json" -> "application/json"
+                      "webp" -> "image/webp"
+                      "png" -> "image/png"
+                      "jpg", "jpeg" -> "image/jpeg"
+                      "svg" -> "image/svg+xml"
+                      "glb" -> "model/gltf-binary"
+                      "ogg", "opus" -> "audio/ogg"
+                      "mp3" -> "audio/mpeg"
+                      "woff2" -> "font/woff2"
+                      "woff" -> "font/woff"
+                      "wasm" -> "application/wasm"
+                      "txt", "md" -> "text/plain"
+                      else -> "application/octet-stream"
+                  }
+              }
+
+              private fun notFound(): WebResourceResponse =
+                  WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+
+              private fun localResponse(uri: Uri): WebResourceResponse {
+                  var p = uri.path ?: "/"
+                  if (p.endsWith("/")) p += "index.html"
+                  if (p.contains("..")) return notFound()
+                  return try {
+                      val stream = assets.open("www$p")
+                      val mime = mimeOf(p)
+                      val enc = if (mime.startsWith("text/") || mime == "application/json") "utf-8" else null
+                      WebResourceResponse(mime, enc, 200, "OK", mapOf("Access-Control-Allow-Origin" to "*"), stream)
+                  } catch (e: Exception) {
+                      notFound()
+                  }
+              }
+
+              @SuppressLint("SetJavaScriptEnabled")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                      window.attributes.layoutInDisplayCutoutMode =
+                          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                  }
+                  WindowCompat.setDecorFitsSystemWindows(window, false)
+
+                  webView = WebView(this).apply {
+                      layoutParams = ViewGroup.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT,
+                          ViewGroup.LayoutParams.MATCH_PARENT
+                      )
+                      setBackgroundColor(Color.BLACK)
+                      overScrollMode = WebView.OVER_SCROLL_NEVER
+                  }
+                  setContentView(webView)
+
+                  webView.settings.apply {
+                      javaScriptEnabled = true
+                      domStorageEnabled = true
+                      mediaPlaybackRequiresUserGesture = false
+                      allowFileAccess = false
+                      allowContentAccess = false
+                      cacheMode = WebSettings.LOAD_DEFAULT
+                      mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                  }
+
+                  webView.webViewClient = object : WebViewClient() {
+                      override fun shouldInterceptRequest(
+                          view: WebView,
+                          request: WebResourceRequest
+                      ): WebResourceResponse? {
+                          return if (request.url.host == localHost) localResponse(request.url) else null
+                      }
+
+                      override fun shouldOverrideUrlLoading(
+                          view: WebView,
+                          request: WebResourceRequest
+                      ): Boolean {
+                          val host = request.url.host
+                          if (host == remoteHost || host == localHost) return false
+                          try {
+                              startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                          } catch (_: Exception) {
+                          }
+                          return true
+                      }
+
+                      override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                          hideSystemBars()
+                      }
+
+                      override fun onReceivedError(
+                          view: WebView,
+                          request: WebResourceRequest,
+                          error: WebResourceError
+                      ) {
+                          if (request.isForMainFrame) showOfflinePage()
+                      }
+                  }
+
+                  onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                      override fun handleOnBackPressed() {
+                          if (webView.canGoBack()) webView.goBack() else finish()
+                      }
+                  })
+
+                  if (savedInstanceState != null) {
+                      webView.restoreState(savedInstanceState)
+                  } else {
+                      webView.loadUrl(if (hasLocalBuild) localUrl else remoteUrl)
+                  }
+              }
+
+              private fun showOfflinePage() {
+                  val html = "<html><body style=\"margin:0;background:#000;color:#9f9;font-family:sans-serif;" +
+                      "display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh\">" +
+                      "<h2>Нет подключения</h2><p>Не удалось загрузить игру.</p>" +
+                      "<button style=\"font-size:20px;padding:12px 28px\" onclick=\"location.href='" + remoteUrl +
+                      "'\">Повторить</button></body></html>"
+                  webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+              }
+
+              private fun hideSystemBars() {
+                  WindowInsetsControllerCompat(window, window.decorView).apply {
+                      hide(WindowInsetsCompat.Type.systemBars())
+                      systemBarsBehavior =
+                          WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                  }
+              }
+
+              override fun onWindowFocusChanged(hasFocus: Boolean) {
+                  super.onWindowFocusChanged(hasFocus)
+                  if (hasFocus) hideSystemBars()
+              }
+
+              override fun onSaveInstanceState(outState: Bundle) {
+                  super.onSaveInstanceState(outState)
+                  webView.saveState(outState)
+              }
+
+              override fun onPause() {
+                  webView.onPause()
+                  super.onPause()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  webView.onResume()
+                  hideSystemBars()
+              }
+
+              override fun onDestroy() {
+                  webView.destroy()
+                  super.onDestroy()
+              }
+          }
+          __GARAGE_EOF__
+
+      - name: Copy the game into the app
+        run: |
+          mkdir -p android/app/src/main/assets/www
+          cp -r dist/. android/app/src/main/assets/www/
+          ls android/app/src/main/assets/www | head
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Build APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: the-garage-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish APK as a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "apk-${{ github.run_number }}" android/app/build/outputs/apk/debug/app-debug.apk \
+            --title "The Garage APK #${{ github.run_number }}" \
+            --notes "Install app-debug.apk on your Android phone."
